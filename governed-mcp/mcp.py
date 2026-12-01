@@ -21,19 +21,28 @@ DB_NAME = os.getenv("DB_NAME")
 # Initialize MCPServer
 mcp = MCPServer("governed_mcp")
 
+# Initiate Microsoft Presidio (for PII redaction)
+analyser = AnalyzerEngine()
+anonymiser = AnonymizerEngine()
+
+# Load agent-role mappings
+agent_mapping = dict()
+with open("agents.json", "r", encoding="utf-8") as file:
+  agent_mapping = json.load(file)
+
 # TODO - postgres server logging
 
 @mcp.tool()
-async def search_records(query: str, classification: str, agent_id: str, roles: list[str]):
+async def search_records(query: str, classification: str):
   """
   Search the document store by record keywords, owner id or retention category
 
   Args:
     query: Search terms or record keywords
-    classification: Filter by classification (public, internal or confidential)
-    agent_id: ID of callee agent
-    roles: roles assigned to callee agent
+    classification: Filter by classification (public, internal, confidential or all)
   """
+  agent_id = os.environ.get("AGENT_ID")
+  roles = agent_mapping[agent_id]
   client = AsyncMongoClient(DB_URI)
   tool_results = []
 
@@ -67,7 +76,10 @@ async def search_records(query: str, classification: str, agent_id: str, roles: 
     ])
 
     for doc in results:
+      if classification == "all" or doc["metadata"]["classification_level"]["level"] != classification:
+        continue
       check_access_res = await check_access_helper(doc.get("id"), agent_id, roles)
+
       if check_access_res["has_access"]:
         tool_results.append({ "score": doc["score"], "id": doc.get("id"), "metadata": doc.get("metadata") })
 
@@ -79,19 +91,16 @@ async def search_records(query: str, classification: str, agent_id: str, roles: 
 
 
 @mcp.tool()
-async def get_record(doc_id: str, agent_id: str, roles: list[str]):
+async def get_record(doc_id: str, roles: list[str]):
   """
   Get the contents of a specific record by id.
 
   doc_id: ID of document
-  agent_id: ID of callee agent
-  roles: roles assigned to callee agent
   """
+  agent_id = os.environ.get("AGENT_ID")
+  roles = agent_mapping[agent_id]
   client = AsyncMongoClient(DB_URI)
   tool_result = dict()
-
-  analyser = AnalyzerEngine()
-  anonymiser = AnonymizerEngine()
 
   try:
     db = client.get_database(DB_NAME)
