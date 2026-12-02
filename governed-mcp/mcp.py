@@ -68,17 +68,18 @@ async def search_records(query: str, classification: str):
       },
       {
         "$project": {
-          "title": 1,
+          "id": 1,
+          "record": 1,
           "metadata": 1,
           "score": { "$meta": "searchScore" }
         }
       }
     ])
 
-    for doc in results:
+    async for doc in results:
       if classification == "all" or doc["metadata"]["classification_level"]["level"] != classification:
         continue
-      check_access_res = await check_access_helper(doc.get("id"), agent_id, roles)
+      check_access_res = check_access(doc, agent_id, roles)
 
       if check_access_res["has_access"]:
         tool_results.append({ "score": doc["score"], "id": doc.get("id"), "metadata": doc.get("metadata") })
@@ -91,7 +92,7 @@ async def search_records(query: str, classification: str):
 
 
 @mcp.tool()
-async def get_record(doc_id: str, roles: list[str]):
+async def get_record(doc_id: str):
   """
   Get the contents of a specific record by id.
 
@@ -110,7 +111,7 @@ async def get_record(doc_id: str, roles: list[str]):
     if result == None:
       raise ToolError(f"Unable to find document with id {doc_id}")
 
-    check_access_res = await check_access_helper(doc_id, agent_id, roles)
+    check_access_res = check_access(result, agent_id, roles, datetime.now(timezone.utc))
     if check_access_res["has_access"] == False:
       rule_category, rule = check_access_res["rule_category"], check_access_res["rule"]
       if rule_category == "retention":
@@ -123,7 +124,7 @@ async def get_record(doc_id: str, roles: list[str]):
           f"Insufficient permissions to access {classification} document {doc_id} - {rule}"
         )
 
-    presidio_res = analyser.analyze(text=result["record"], lang="en")
+    presidio_res = analyser.analyze(text=result["record"], language="en")
     record_anonymised = anonymiser.anonymize(text=result["record"], analyzer_results=presidio_res)
     result["record"] = record_anonymised.text
 
@@ -135,54 +136,42 @@ async def get_record(doc_id: str, roles: list[str]):
 
   return json.dumps(tool_result, default=str)
 
-async def check_access_helper(doc_id, agent_id, roles):
+def check_access(doc, agent_id, roles, now) -> dict:
   """
   Returns whether the agent has sufficient permissions to access a document, which rule was applied if the agent
   has no access permissions and the category of the rule - "retention" or "permissions"
   Output schema: { has_access: True|False, rule_category?: "retention"|"permissions", rule?: str}
   """
-  client = AsyncMongoClient(DB_URI)
+  created = doc["metadata"]["created_timestamp"]
+  retention = doc["metadata"]["retention_category"]
 
-  try:
-    db = client.get_database(DB_NAME)
-    documents = db.get_collection(DB_NAME)
-
-    result = await documents.find_one({ "id": doc_id })
-    if result == None:
-      raise ToolError(f"Unable to find document with id {doc_id}")
-
-    created = result["metadata"]["created_timestamp"]
-    retention = result["metadata"]["retention_category"]
-    if retention != "na":
-      created_date_obj = datetime.fromisoformat(created)
-      diff_years = relativedelta(datetime.now(timezone.utc), created_date_obj).years
-      retention_years = int(re.match(r"^[0-9]+", retention).group(0))
-      if retention_years < diff_years:
-        return {
-          "has_access": False,
-          "rule_category": "retention",
-          "rule": f"age of document surpasses its retention period {retention}"
-        }
-
-    metadata = result["metadata"]["classification_level"]
-    if metadata["level"] == "internal" and (result["owner"] != agent_id and not (set(roles) & set(metadata["roles"]))):
+  if retention != "na":
+    created_date_obj = datetime.fromisoformat(created)
+    diff_years = relativedelta(now, created_date_obj).years
+    retention_years = int(re.match(r"^[0-9]+", retention).group(0))
+    if retention_years < diff_years:
       return {
         "has_access": False,
-        "rule_category": "permissions",
-        "rule": f"agent must be the owner of the document or associated with one of the following roles: {metadata["roles"]}"
-      }
-    elif metadata["level"] == "confidential" and (result["owner"] != agent_id and agent_id not in metadata["identities"]):
-      return {
-        "has_access": False,
-        "rule_category": "permissions",
-        "rule": f"agent must the owner of the document, or given permission by the owner to access the document"
+        "rule_category": "retention",
+        "rule": f"age of document surpasses its retention period {retention}"
       }
 
-    return { "has_access": True }
+  classification = doc["metadata"]["classification_level"]
 
-  except Exception as e:
-    raise ToolError(f"An error occurred while checking agent's access permissions: {e}")
+  if classification["level"] == "internal" and (doc["owner"] != agent_id and not (set(roles) & set(doc["roles"]))):
+    return {
+      "has_access": False,
+      "rule_category": "permissions",
+      "rule": f"agent must be the owner of the document or associated with one of the following roles: {metadata["roles"]}"
+    }
+  elif classification["level"] == "confidential" and (doc["owner"] != agent_id and agent_id not in doc["identities"]):
+    return {
+      "has_access": False,
+      "rule_category": "permissions",
+      "rule": f"agent must the owner of the document, or given permission by the owner to access the document"
+    }
 
+  return { "has_access": True }
 
 if __name__ == "__main__":
   mcp.run(transport="stdio")
