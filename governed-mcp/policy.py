@@ -41,7 +41,7 @@ def check_access(doc, agent_id, roles, now) -> dict:
     return {
       "has_access": False,
       "rule_category": "permissions",
-      "rule": f"agent must the owner of the document, or given permission by the owner to access the document"
+      "rule": f"agent must be the owner of the document, or given permission by the owner to access the document"
     }
 
   return { "has_access": True }
