@@ -1,5 +1,6 @@
 from typing import Any
 from pymongo import AsyncMongoClient
+from pathlib import Path
 
 import httpx2
 from mcp.server import MCPServer
@@ -29,7 +30,7 @@ anonymiser = AnonymizerEngine()
 
 # Load agent-role mappings
 agent_mapping = dict()
-with open("agents.json", "r", encoding="utf-8") as file:
+with open(Path(__file__).with_name("agents.json"), "r", encoding="utf-8") as file:
   agent_mapping = json.load(file)
 
 # TODO - postgres server logging
@@ -37,13 +38,17 @@ with open("agents.json", "r", encoding="utf-8") as file:
 @mcp.tool()
 async def search_records(query: str, classification: str):
   """
-  Search the document store by record keywords, owner id or retention category
+  Search the document store by record keywords, owner id or retention category.
+  Filter results by classification
 
   Args:
     query: Search terms or record keywords
     classification: Filter by classification (public, internal, confidential or all)
   """
   agent_id = os.environ.get("AGENT_ID")
+  if agent_id == None:
+    raise ValueError("Missing required AGENT_ID environment variable from client")
+
   roles = agent_mapping[agent_id]
   client = AsyncMongoClient(DB_URI)
   tool_results = []
@@ -59,7 +64,7 @@ async def search_records(query: str, classification: str):
           "text": {
             "query": query,
             "path": [
-              { "value": "record", "boost": 3 },
+              "record",
               "id",
               "metadata.owner",
               "metadata.retention_category",
@@ -79,9 +84,9 @@ async def search_records(query: str, classification: str):
     ])
 
     async for doc in results:
-      if classification == "all" or doc["metadata"]["classification_level"]["level"] != classification:
+      if classification != "all" and doc["metadata"]["classification_level"]["level"] != classification:
         continue
-      check_access_res = check_access(doc, agent_id, roles)
+      check_access_res = check_access(doc, agent_id, roles, datetime.now(timezone.utc))
 
       if check_access_res["has_access"]:
         tool_results.append({ "score": doc["score"], "id": doc.get("id"), "metadata": doc.get("metadata") })
@@ -101,6 +106,9 @@ async def get_record(doc_id: str):
   doc_id: ID of document
   """
   agent_id = os.environ.get("AGENT_ID")
+  if agent_id == None:
+    raise ValueError("Missing required AGENT_ID environment variable from the client")
+
   roles = agent_mapping[agent_id]
   client = AsyncMongoClient(DB_URI)
   tool_result = dict()
@@ -125,6 +133,8 @@ async def get_record(doc_id: str):
         raise ToolError(
           f"Insufficient permissions to access {classification} document {doc_id} - {rule}"
         )
+      else:
+        raise ToolError(f"Unknown rule category {rule_category}")
 
     presidio_res = analyser.analyze(text=result["record"], language="en")
     record_anonymised = anonymiser.anonymize(text=result["record"], analyzer_results=presidio_res)
