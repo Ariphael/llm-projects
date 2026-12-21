@@ -1,12 +1,21 @@
-import asyncpg, os
+from typing import Any
+
+import asyncpg, os, re, json, logging
 from dotenv import load_dotenv
-from collections import defaultdict
 
 load_dotenv()
 
 RELATION = os.getenv("POSTGRES_RELATION")
+if not RELATION or not re.match(r"[a-zA-Z_][a-zA-Z0-9_.]*", RELATION):
+  raise ValueError(f"Invalid or missing postgres relation: {RELATION!r}")
 
-async def write_audit(pg_pool: asyncpg.Pool, entry: defaultdict[str, str | None]):
+INSERT_AUDIT_SQL = f"""
+  INSERT INTO {RELATION} (
+    agent_id, tool, query, doc_id, returned_ids, withheld_ids, outcome, error
+  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+"""
+
+async def write_audit(pg_pool: asyncpg.Pool, entry: dict[str, Any]):
   """
   Appends an audit log to a postgres database. The 'entry' parameter is a JSON object that must match the following schema:
 
@@ -18,7 +27,7 @@ async def write_audit(pg_pool: asyncpg.Pool, entry: defaultdict[str, str | None]
     "returned_ids": [list of document ids returned],
     "withheld_ids": [list of redacted document ids],
     "outcome": [one of "allowed", "denied" or "error"],
-    "error": [error text if above is "outcome"]
+    "error": [error text if above is "error", or "denied" if applicable]
   }
 
   Two important caveats pertaining to 'outcome':
@@ -26,15 +35,18 @@ async def write_audit(pg_pool: asyncpg.Pool, entry: defaultdict[str, str | None]
     - If the search_records MCP tool matches nothing, and there is nothing withheld, then the outcome is 'allowed'.
   """
 
+  withheld = entry.get("withheld_ids") or []
+  withheld_entry = json.dumps(withheld or [])
+
   async with pg_pool.acquire() as conn:
     await conn.execute(
-      "INSERT INTO $1 (agent_id, tool, query, doc_id, returned_ids, withheld_ids, outcome, error) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-      entry["agent_id"],
-      entry["tool"],
-      entry["query"],
-      entry["doc_id"],
-      entry["returned_ids"],
-      entry["withheld_ids"],
-      entry["outcome"],
-      entry["error"]
+      INSERT_AUDIT_SQL,
+      entry.get("agent_id"),
+      entry.get("tool"),
+      entry.get("query"),
+      entry.get("doc_id"),
+      entry.get("returned_ids") or [],
+      withheld_entry,
+      entry.get("outcome"),
+      entry.get("error")
     )
