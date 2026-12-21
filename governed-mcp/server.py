@@ -38,11 +38,15 @@ with open(Path(__file__).with_name("agents.json"), "r", encoding="utf-8") as fil
 
 postgres_uri = f"postgresql://{POSTGRES_USER}:{POSTGRES_PWD}@localhost:5432/{POSTGRES_DB_NAME}"
 
+class AccessDeniedError(Exception):
+  """Raised when check_access denies access to a document"""
+  pass
+
 @asynccontextmanager
 async def lifespan(server):
   pool = await asyncpg.create_pool(postgres_uri, min_size=1, max_size=4)
 
-  client = AsyncMongoClient()
+  client = AsyncMongoClient(DB_URI)
   agent_id = os.environ.get("AGENT_ID")
 
   if agent_id == None:
@@ -76,6 +80,7 @@ async def search_records(query: str, classification: str, ctx: Context):
   roles = cast(dict, state["roles"])
 
   tool_results = []
+  returned_ids, withheld_ids = [], []
 
   try:
     db = mongo_client.get_database(DB_NAME)
@@ -113,11 +118,42 @@ async def search_records(query: str, classification: str, ctx: Context):
       check_access_res = check_access(doc, agent_id, roles, datetime.now(timezone.utc))
 
       if check_access_res["has_access"]:
+        returned_ids.append(doc.get("id"))
         tool_results.append({ "score": doc["score"], "id": doc.get("id"), "metadata": doc.get("metadata") })
+      else:
+        withheld_ids.append(doc.get("id"))
+  except Exception as search_exc:
+    try:
+       await write_audit(pg_pool, {
+        "agent_id": agent_id,
+        "tool": "search_records",
+        "query": query,
+        "returned_ids": [],
+        "withheld_ids": [],
+        "outcome": "error",
+        "error": str(search_exc) or type(search_exc).__name__
+      })
+    except Exception as audit_exc:
+      raise ToolError(
+        f"search_records failed ({search_exc}) and audit logging also failed ({audit_exc})"
+      ) from audit_exc
 
-    await mongo_client.close()
-  except Exception as e:
-    raise ToolError(f"An error occurred while executing search_records tool: {e}")
+    raise ToolError(f"An error occurred while executing search_records tool: {search_exc}") from search_exc
+
+  audit_outcome = "denied" if not returned_ids and withheld_ids else "allowed"
+
+  try:
+    await write_audit(pg_pool, {
+      "agent_id": agent_id,
+      "tool": "search_records",
+      "query": query,
+      "returned_ids": returned_ids,
+      "withheld_ids": withheld_ids if len(withheld_ids) > 0 else None,
+      "outcome": audit_outcome,
+      "error": None
+    })
+  except Exception as audit_exc:
+    raise ToolError(f"Request blocked: unable to record mandatory audit log: {audit_exc}") from audit_exc
 
   return json.dumps(tool_results, default=str)
 
@@ -151,26 +187,84 @@ async def get_record(doc_id: str, ctx: Context):
     if check_access_res["has_access"] == False:
       rule_category, rule = check_access_res["rule_category"], check_access_res["rule"]
       if rule_category == "retention":
-        raise ToolError(
+        raise AccessDeniedError(
           f"Cannot access document {doc_id} - {rule}"
         )
       elif rule_category == "permissions":
         classification = result["metadata"]["classification_level"]["level"]
-        raise ToolError(
+        raise AccessDeniedError(
           f"Insufficient permissions to access {classification} document {doc_id} - {rule}"
         )
       else:
-        raise ToolError(f"Unknown rule category {rule_category}")
+        raise AccessDeniedError(f"Unknown rule category {rule_category}")
+  except AccessDeniedError as policy_exc:
+    try:
+      await write_audit(pg_pool, {
+        "agent_id": agent_id,
+        "tool": "get_record",
+        "doc_id": doc_id,
+        "returned_ids": [],
+        "withheld_ids": [doc_id],
+        "outcome": "denied",
+        "error": str(policy_exc) or type(policy_exc).__name__
+      })
+    except Exception as audit_exc:
+      raise ToolError(
+        f"get_record failed ({policy_exc}) and audit logging also failed ({audit_exc})"
+      ) from audit_exc
 
+    raise ToolError(f"An error occurred while executing get_record tool: {policy_exc}") from policy_exc
+  except Exception as get_exc:
+    try:
+      await write_audit(pg_pool, {
+        "agent_id": agent_id,
+        "tool": "get_record",
+        "doc_id": doc_id,
+        "returned_ids": [],
+        "withheld_ids": [],
+        "outcome": "error",
+        "error": str(get_exc) or type(get_exc).__name__
+      })
+    except Exception as audit_exc:
+      raise ToolError(
+        f"get_record failed ({get_exc}) and audit logging also failed ({audit_exc})"
+      ) from audit_exc
+
+    raise ToolError(f"An error occurred while executing get_record tool: {get_exc}") from get_exc
+
+  try:
     presidio_res = analyser.analyze(text=result["record"], language="en")
     record_anonymised = anonymiser.anonymize(text=result["record"], analyzer_results=presidio_res)
     result["record"] = record_anonymised.text
 
     tool_result = result
+  except Exception as presidio_exc:
+    try:
+      await write_audit(pg_pool, {
+        "agent_id": agent_id,
+        "tool": "get_record",
+        "doc_id": doc_id,
+        "returned_ids": [],
+        "withheld_ids": [],
+        "outcome": "error",
+        "error": str(presidio_exc) or type(presidio_exc).__name__
+      })
+    except Exception as audit_exc:
+      raise ToolError(
+        f"Presidio anonymiser failed ({presidio_exc}) and audit logging also failed ({audit_exc})"
+      ) from audit_exc
 
-    await mongo_client.close()
-  except Exception as e:
-    raise ToolError(f"An error occurred while executing get_record tool: {e}")
+    raise ToolError(f"An error occurred while executing get_record tool: {presidio_exc}") from presidio_exc
+
+  try:
+    await write_audit(pg_pool, {
+      "agent_id": agent_id,
+      "tool": "get_record",
+      "doc_id": doc_id,
+      "outcome": "allowed"
+    })
+  except Exception as audit_exc:
+    raise ToolError(f"Request failed: unable to record manatory audit log: {audit_exc}") from audit_exc
 
   return json.dumps(tool_result, default=str)
 
