@@ -1,0 +1,190 @@
+<header class="topbar">
+  <div>
+    <h1>Audit log</h1>
+    <p class="subtitle">governed-mcp tool calls · read-only</p>
+  </div>
+  <div class="topbar-actions">
+    @if (loadedAt(); as at) {
+      <span class="muted">Updated {{ at | date: 'HH:mm:ss' }}</span>
+    }
+    <button type="button" class="secondary" (click)="load()" [disabled]="loading()">
+      {{ loading() ? 'Loading…' : 'Refresh' }}
+    </button>
+  </div>
+</header>
+
+<main>
+  <form class="filters" (ngSubmit)="apply()" aria-label="Filter audit entries">
+    <label>
+      Agent
+      <select name="agent_id" [ngModel]="draft().agent_id" (ngModelChange)="updateDraft('agent_id', $event)">
+        <option value="">All agents</option>
+        @for (agent of meta()?.agents ?? []; track agent) {
+          <option [value]="agent">{{ agent }}</option>
+        }
+      </select>
+    </label>
+
+    <label>
+      Tool
+      <select name="tool" [ngModel]="draft().tool" (ngModelChange)="updateDraft('tool', $event)">
+        <option value="">All tools</option>
+        <option value="search_records">search_records</option>
+        <option value="get_record">get_record</option>
+      </select>
+    </label>
+
+    <label>
+      Outcome
+      <select name="outcome" [ngModel]="draft().outcome" (ngModelChange)="updateDraft('outcome', $event)">
+        <option value="">All outcomes</option>
+        <option value="allowed">Allowed</option>
+        <option value="denied">Denied</option>
+        <option value="error">Error</option>
+      </select>
+    </label>
+
+    <label>
+      Document ID
+      <input name="doc_id" placeholder="doc_…" [ngModel]="draft().doc_id" (ngModelChange)="updateDraft('doc_id', $event)" />
+    </label>
+
+    <label class="wide">
+      Search
+      <input name="search" type="search" placeholder="Query, document or error text"
+             [ngModel]="draft().search" (ngModelChange)="updateDraft('search', $event)" />
+    </label>
+
+    <label>
+      From
+      <input name="from" type="datetime-local" [(ngModel)]="fromLocal" />
+    </label>
+
+    <label>
+      To
+      <input name="to" type="datetime-local" [(ngModel)]="toLocal" />
+    </label>
+
+    <div class="filter-actions">
+      <button type="submit">Apply</button>
+      <button type="button" class="secondary" (click)="clear()">Clear</button>
+    </div>
+  </form>
+
+  <div class="summary">
+    <span>
+      {{ rangeLabel() }}
+      @if (activeFilterCount() > 0) {
+        <span class="muted">· {{ activeFilterCount() }} filter{{ activeFilterCount() === 1 ? '' : 's' }} applied</span>
+      }
+    </span>
+    <label class="inline">
+      Per page
+      <select [ngModel]="limit()" (ngModelChange)="setPageSize(+$event)" [ngModelOptions]="{ standalone: true }">
+        @for (size of pageSizes; track size) {
+          <option [ngValue]="size">{{ size }}</option>
+        }
+      </select>
+    </label>
+  </div>
+
+  @if (error(); as message) {
+    <div class="notice error" role="alert">{{ message }}</div>
+  }
+
+  <div class="table-wrap" [class.dim]="loading()">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Time</th>
+          <th scope="col">Agent</th>
+          <th scope="col">Tool</th>
+          <th scope="col">Request</th>
+          <th scope="col" class="num">Returned</th>
+          <th scope="col" class="num">Withheld</th>
+          <th scope="col">Outcome</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (entry of page()?.items ?? []; track entry.id) {
+          <tr class="entry" [class.open]="expandedId() === entry.id">
+            <td>
+              <button type="button" class="link" (click)="toggle(entry)"
+                      [attr.aria-expanded]="expandedId() === entry.id"
+                      [attr.aria-controls]="'entry-' + entry.id">
+                <span class="caret" aria-hidden="true">▸</span>
+                {{ entry.log_timestamp | date: 'yyyy-MM-dd HH:mm:ss' }}
+              </button>
+            </td>
+            <td class="mono">{{ entry.agent_id }}</td>
+            <td class="mono">{{ entry.tool }}</td>
+            <td class="request">
+              @if (entry.tool === 'search_records') {
+                <span class="muted">query</span> “{{ entry.query }}”
+              } @else {
+                <span class="muted">doc</span> <span class="mono"> {{ entry.doc_id }}</span>
+              }
+            </td>
+            <td class="num">{{ entry.returned_ids.length }}</td>
+            <td class="num">{{ entry.withheld_ids.length }}</td>
+            <td><span class="badge" [attr.data-outcome]="entry.outcome">{{ entry.outcome }}</span></td>
+          </tr>
+          @if (expandedId() === entry.id) {
+            <tr class="detail" [id]="'entry-' + entry.id">
+              <td colspan="7">
+                <dl>
+                  <dt>Entry</dt>
+                  <dd class="mono">#{{ entry.id }} · {{ entry.log_timestamp }}</dd>
+
+                  @if (entry.query) {
+                    <dt>Query</dt>
+                    <dd>{{ entry.query }}</dd>
+                  }
+                  @if (entry.doc_id) {
+                    <dt>Document</dt>
+                    <dd><button type="button" class="chip" (click)="filterByDoc(entry.doc_id)">{{ entry.doc_id }}</button></dd>
+                  }
+
+                  <dt>Returned</dt>
+                  <dd>
+                    @for (id of entry.returned_ids; track id) {
+                      <button type="button" class="chip" (click)="filterByDoc(id)">{{ id }}</button>
+                    } @empty {
+                      <span class="muted">None</span>
+                    }
+                  </dd>
+
+                  <dt>Withheld</dt>
+                  <dd>
+                    @for (id of entry.withheld_ids; track id) {
+                      <button type="button" class="chip withheld" (click)="filterByDoc(id)">{{ id }}</button>
+                    } @empty {
+                      <span class="muted">None</span>
+                    }
+                  </dd>
+
+                  @if (entry.error) {
+                    <dt>{{ entry.outcome === 'denied' ? 'Reason' : 'Error' }}</dt>
+                    <dd class="reason">{{ entry.error }}</dd>
+                  }
+                </dl>
+              </td>
+            </tr>
+          }
+        } @empty {
+          <tr>
+            <td colspan="7" class="empty">
+              {{ loading() ? 'Loading entries…' : error() ? 'No data.' : 'No audit entries match these filters.' }}
+            </td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+
+  <nav class="pager" aria-label="Pagination">
+    <button type="button" class="secondary" (click)="prev()" [disabled]="!hasPrev() || loading()">← Newer</button>
+    <span class="muted">{{ rangeLabel() }}</span>
+    <button type="button" class="secondary" (click)="next()" [disabled]="!hasNext() || loading()">Older →</button>
+  </nav>
+</main>
