@@ -1,18 +1,11 @@
 #!/bin/bash
+# Runs once, after 02-schema.sql: gives the audit-api role read-only access to audit_log.
 set -euo pipefail
 
-if [ -f "../.env" ]; then
-  set -a
-  source ../.env
-  set +a
-fi
-
-if [ -f "../audit-api/sql/create_reader_role.sql" ]; then
-  sudo -u postgres psql -v ON_ERROR_STOP=1 \
-    --dbname="${POSTGRES_DB_NAME}"
-    -v user="${POSTGRES_USER}"
-    -v pass="${POSTGRES_PWD}"
-    -f "../audit-api/sql/create_Reader_role.sql"
-else
-  echo "file '../audit-api/sql/create_reader_role.sql' doesn't exist"
-fi
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+  --set=audit_name="$POSTGRES_AUDIT_USER" <<'EOSQL'
+GRANT CONNECT ON DATABASE :"DBNAME" TO :"audit_name";
+GRANT USAGE ON SCHEMA public TO :"audit_name";
+GRANT SELECT ON TABLE audit_log TO :"audit_name";
+ALTER ROLE :"audit_name" SET default_transaction_read_only = on;
+EOSQL

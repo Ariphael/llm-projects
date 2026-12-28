@@ -1,0 +1,52 @@
+name: governed-mcp
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PWD:?set POSTGRES_PWD in .env}
+      POSTGRES_DB: ${POSTGRES_DB_NAME:?set POSTGRES_DB_NAME in .env}
+      POSTGRES_MCP_USER: ${POSTGRES_MCP_USER:?set POSTGRES_MCP_USER in .env}
+      POSTGRES_MCP_PWD: ${POSTGRES_MCP_PWD:?set POSTGRES_MCP_PWD in .env}
+      POSTGRES_AUDIT_USER: ${POSTGRES_AUDIT_USER:?set POSTGRES_AUDIT_USER in .env}
+      POSTGRES_AUDIT_PWD: ${POSTGRES_AUDIT_PWD:?set POSTGRES_AUDIT_PWD in .env}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  audit-api:
+    build: ./audit-api
+    restart: unless-stopped
+    environment:
+      AUDIT_DB_HOST: db
+      AUDIT_DB_PORT: "5432"
+      AUDIT_DB_NAME: ${POSTGRES_DB_NAME}
+      AUDIT_DB_USER: ${POSTGRES_AUDIT_USER}
+      AUDIT_DB_PASSWORD: ${POSTGRES_AUDIT_PWD}
+      AUDIT_RELATION: ${POSTGRES_RELATION:-audit_log}
+    depends_on:
+      db:
+        condition: service_healthy
+    # No ports: only reachable from audit-viewer's nginx on the compose network.
+
+  audit-viewer:
+    build: ./audit-viewer
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      audit-api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
