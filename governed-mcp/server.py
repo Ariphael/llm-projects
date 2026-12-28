@@ -1,4 +1,4 @@
-from typing import Any, cast
+from typing import Any, Literal, cast
 from pymongo import AsyncMongoClient
 from pathlib import Path
 
@@ -66,7 +66,7 @@ async def lifespan(server):
 mcp = MCPServer("governed_mcp", lifespan=lifespan)
 
 @mcp.tool()
-async def search_records(query: str, classification: str, ctx: Context):
+async def search_records(query: str, classification: Literal["public", "internal", "confidential", "all"], ctx: Context):
   """
   Search the document store by record keywords, owner id or retention category.
   Filter results by classification
@@ -166,7 +166,8 @@ async def get_record(doc_id: str, ctx: Context):
   """
   Get the contents of a specific record by id.
 
-  doc_id: ID of document
+  Args:
+    doc_id: ID of document
   """
 
   state = ctx.request_context.lifespan_context
@@ -236,11 +237,11 @@ async def get_record(doc_id: str, ctx: Context):
     raise ToolError(f"An error occurred while executing get_record tool: {get_exc}") from get_exc
 
   try:
-    presidio_res = analyser.analyze(text=result["record"], language="en")
-    record_anonymised = anonymiser.anonymize(text=result["record"], analyzer_results=presidio_res)
-    result["record"] = record_anonymised.text
-
-    tool_result = result
+    if result["metadata"]["personal_info_flag"]:
+      presidio_res = analyser.analyze(text=result["record"], language="en")
+      record_anonymised = anonymiser.anonymize(text=result["record"], analyzer_results=presidio_res)
+      result["record"] = record_anonymised.text
+      tool_result = result
   except Exception as presidio_exc:
     try:
       await write_audit(pg_pool, {
@@ -270,6 +271,25 @@ async def get_record(doc_id: str, ctx: Context):
     })
   except Exception as audit_exc:
     raise ToolError(f"Request failed: unable to record manatory audit log: {audit_exc}") from audit_exc
+
+  return json.dumps(tool_result, default=str)
+
+@mcp.tool()
+async def whoami(ctx: Context):
+  """
+  Returns the callee's agent id and roles
+
+  No args
+  """
+
+  state = ctx.request_context.lifespan_context
+  agent_id = cast(str, state["agent_id"])
+  roles = cast(dict, state["roles"])
+
+  tool_result = {
+    "agent_id": agent_id,
+    "roles": roles
+  }
 
   return json.dumps(tool_result, default=str)
 
