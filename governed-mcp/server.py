@@ -277,7 +277,7 @@ async def get_record(doc_id: str, ctx: Context):
 @mcp.tool()
 async def whoami(ctx: Context):
   """
-  Returns the callee's agent id and roles
+  Returns the caller's agent id and roles
 
   No args
   """
