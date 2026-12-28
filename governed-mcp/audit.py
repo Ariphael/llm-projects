@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 RELATION = os.getenv("POSTGRES_RELATION")
-if not RELATION or not re.match(r"[a-zA-Z_][a-zA-Z0-9_.]*", RELATION):
+if not RELATION or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.]*", RELATION):
   raise ValueError(f"Invalid or missing postgres relation: {RELATION!r}")
 
 INSERT_AUDIT_SQL = f"""
