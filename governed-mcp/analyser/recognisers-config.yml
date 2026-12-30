@@ -1,0 +1,91 @@
+global_regex_flags: 26
+
+supported_languages:
+  - en
+
+recognizers:
+  - name: PERSON
+    supported_languages:
+    - language: en
+    type: predefined
+
+  - name: EMAIL_ADDRESS
+    supported_languages:
+    - language: en
+    type: predefined
+
+  - name: LOCATION
+    supported_languages:
+    - language: en
+    type: predefined
+
+  - name: NRP
+    supported_languages:
+    - language: en
+    type: predefined
+
+  - name: EmployeeID
+    patterns:
+    - name: "employee id"
+      regex: '\bEMP-\d{5}\b'
+      score: 0.9
+    supported_languages:
+    - language: en
+      context: [employee, id]
+    supported_entity: EMPLOYEE_ID
+    type: custom
+    enabled: true
+
+  - name: AccountID
+    patterns:
+    - name: "account id (bank numbers + driver licenses)"
+      regex: '\bACCT-\d{8}\b'
+      score: 0.9
+    supported_languages:
+    - language: en
+      context: [driver, license, bank, account, number]
+    supported_entity: ACCOUNT_ID
+    type: custom
+    enabled: true
+
+  - name: PhoneNumber
+    patterns:
+    - name: "phone number (NANP)"
+      regex: '(?<!\w)\+\d{1,3}-\d{3}-\d{4}\b'
+      score: 0.9
+    - name: "phone number (E.164)"
+      regex: '(?<!\w)\+[1-9]\d{6,14}\b'
+      score: 0.9
+    - name: "phone number (flexible)"
+      regex: '(?<!\w)\+?(?:\d[\s.-]?){7,14}\d\b'
+      score: 0.6
+    supported_languages:
+    - language: en
+      context: [phone, mobile]
+    supported_entity: PHONE_NUMBER
+    type: custom
+    enabled: true
+
+  - name: StreetAddress
+    patterns:
+    - name: "street address"
+      regex: '\b\d+\s+[A-Za-z]+(?:\s+[A-Za-z]+)?\s+(?:St|Street|Ave|Avenue|Rd|Road)\b\.?'
+      score: 0.9
+    supported_languages:
+    - language: en
+      context: [street, home, address, road, avenue, ave]
+    supported_entity: STREET_ADDRESS
+    type: custom
+    enabled: true
+
+  - name: DateOfBirth
+    patterns:
+    - name: "date of birth"
+      regex: '\b(?:19|20)\d\d-(?:0[1-9]|1[012])-(?:0[1-9]|[12]\d|3[01])\b'
+      score: 0.3
+    supported_languages:
+    - language: en
+      context: [born, birth, dob]
+    supported_entity: DATE_OF_BIRTH
+    type: custom
+    enabled: true
