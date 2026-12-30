@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from dateutil.relativedelta import relativedelta
 from presidio_analyzer import AnalyzerEngine
 from presidio_anonymizer import AnonymizerEngine
+from presidio_analyzer.recognizer_registry import RecognizerRegistryProvider
 
 from policy import check_access
 from audit import write_audit
@@ -30,8 +31,16 @@ POSTGRES_HOST = os.getenv("POSTGRES_HOST")
 POSTGRES_PORT = os.getenv("POSTGRES_PORT")
 
 # Initiate Microsoft Presidio (for PII redaction)
-analyser = AnalyzerEngine()
+recogniser_registry_conf_file = "./analyser/recognisers-config.yml"
+
+provider = RecognizerRegistryProvider(conf_file=recogniser_registry_conf_file)
+registry = provider.create_recognizer_registry()
+
+analyser = AnalyzerEngine(registry=registry, default_score_threshold=0.5)
 anonymiser = AnonymizerEngine()
+
+# Load Presidio Allow-List
+allow_list = Path("./analyser/allow-list").read_text(encoding="utf-8").splitlines()
 
 # Load agent-role mappings
 agent_mapping = dict()
@@ -238,7 +247,23 @@ async def get_record(doc_id: str, ctx: Context):
 
   try:
     if result["metadata"]["personal_info_flag"]:
-      presidio_res = analyser.analyze(text=result["record"], language="en")
+      presidio_res = analyser.analyze(
+        text=result["record"],
+        entities=[
+          "PERSON",
+          "EMAIL_ADDRESS",
+          "LOCATION",
+          "NRP",
+          "EMPLOYEE_ID",
+          "ACCOUNT_ID",
+          "PHONE_NUMBER",
+          "STREET_ADDRESS",
+          "DATE_OF_BIRTH"
+        ],
+        language="en",
+        allow_list=allow_list,
+        allow_list_match="regex",
+      )
       record_anonymised = anonymiser.anonymize(text=result["record"], analyzer_results=presidio_res)
       result["record"] = record_anonymised.text
       tool_result = result
